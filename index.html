@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Beauty Science Submissions</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = __app_id;
+
+        // App State
+        let currentUser = null;
+        let submissions = [];
+        let isAdmin = false;
+
+        // Auth Initialization
+        const initAuth = async () => {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                await signInWithCustomToken(auth, __initial_auth_token);
+            } else {
+                await signInAnonymously(auth);
+            }
+        };
+        initAuth();
+
+        onAuthStateChanged(auth, (user) => {
+            currentUser = user;
+            if (user) {
+                subscribeToSubmissions();
+            }
+        });
+
+        // Firestore Listener
+        function subscribeToSubmissions() {
+            // Rule 2: Simple collection query, sorting in memory
+            const q = collection(db, 'artifacts', appId, 'public', 'data', 'beauty_submissions');
+            
+            onSnapshot(q, (snapshot) => {
+                submissions = [];
+                snapshot.forEach((doc) => {
+                    submissions.push({ id: doc.id, ...doc.data() });
+                });
+                // Sort in memory by timestamp (newest first)
+                submissions.sort((a, b) => (b.timestamp?.seconds || 0) - (a.timestamp?.seconds || 0));
+                renderDashboard();
+            }, (error) => {
+                console.error("Error fetching submissions:", error);
+            });
+        }
+
+        // --- UI Logic ---
+
+        // Navigation
+        window.switchView = (view) => {
+            document.getElementById('student-view').classList.add('hidden');
+            document.getElementById('teacher-auth-view').classList.add('hidden');
+            document.getElementById('teacher-dashboard-view').classList.add('hidden');
+            document.getElementById('nav-student').classList.remove('font-bold', 'underline');
+            document.getElementById('nav-teacher').classList.remove('font-bold', 'underline');
+
+            if (view === 'student') {
+                document.getElementById('student-view').classList.remove('hidden');
+                document.getElementById('nav-student').classList.add('font-bold', 'underline');
+            } else if (view === 'teacher') {
+                document.getElementById('nav-teacher').classList.add('font-bold', 'underline');
+                if (isAdmin) {
+                    document.getElementById('teacher-dashboard-view').classList.remove('hidden');
+                    renderDashboard();
+                } else {
+                    document.getElementById('teacher-auth-view').classList.remove('hidden');
+                }
+            }
+        };
+
+        // Teacher Auth
+        window.checkPassword = () => {
+            const pass = document.getElementById('admin-pass').value;
+            if (pass === 'science') {
+                isAdmin = true;
+                window.switchView('teacher');
+            } else {
+                alert('Incorrect Password. Try "science"');
+            }
+        };
+
+        // Image Compression & Handling
+        window.handleImageUpload = (input) => {
+            const file = input.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    // Resize logic to keep Firestore document size small (< 1MB)
+                    const canvas = document.createElement('canvas');
+                    const MAX_WIDTH = 800;
+                    const scaleSize = MAX_WIDTH / img.width;
+                    canvas.width = MAX_WIDTH;
+                    canvas.height = img.height * scaleSize;
+                    
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    
+                    // Compress to JPEG 0.6 quality
+                    const dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+                    document.getElementById('image-preview').src = dataUrl;
+                    document.getElementById('image-preview').classList.remove('hidden');
+                    document.getElementById('image-base64').value = dataUrl;
+                }
+                img.src = e.target.result;
+            }
+            reader.readAsDataURL(file);
+        };
+
+        // Submission Logic
+        window.submitWork = async (e) => {
+            e.preventDefault();
+            if (!currentUser) return;
+
+            const groupName = document.getElementById('groupName').value;
+            const productName = document.getElementById('productName').value;
+            const description = document.getElementById('description').value;
+            const videoLink = document.getElementById('videoLink').value;
+            const imageData = document.getElementById('image-base64').value;
+
+            if (!groupName || !productName) {
+                alert("Please fill in Group Name and Product Name");
+                return;
+            }
+
+            const submitBtn = document.getElementById('submit-btn');
+            submitBtn.disabled = true;
+            submitBtn.innerText = "Submitting...";
+
+            try {
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'beauty_submissions'), {
+                    groupName,
+                    productName,
+                    description,
+                    videoLink,
+                    imageData,
+                    timestamp: serverTimestamp(),
+                    userId: currentUser.uid
+                });
+
+                // Reset Form
+                document.getElementById('submission-form').reset();
+                document.getElementById('image-preview').classList.add('hidden');
+                document.getElementById('image-base64').value = "";
+                alert("Submission Received! Great work.");
+            } catch (error) {
+                console.error("Error adding document: ", error);
+                alert("Error submitting. Please try again.");
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.innerText = "Submit Project";
+            }
+        };
+
+        // Rendering Dashboard
+        function renderDashboard() {
+            const container = document.getElementById('dashboard-grid');
+            container.innerHTML = '';
+
+            if (submissions.length === 0) {
+                container.innerHTML = '<p class="text-gray-500 italic col-span-full text-center">No submissions yet.</p>';
+                return;
+            }
+
+            submissions.forEach(sub => {
+                const card = document.createElement('div');
+                card.className = "border border-gray-300 bg-white p-4 shadow-sm flex flex-col gap-3";
+                
+                let imageHtml = sub.imageData 
+                    ? `<img src="${sub.imageData}" class="w-full h-48 object-cover border border-gray-200 mb-2">` 
+                    : `<div class="w-full h-48 bg-gray-100 flex items-center justify-center text-gray-400 border border-gray-200 mb-2">No Image</div>`;
+
+                let videoBtn = sub.videoLink 
+                    ? `<a href="${sub.videoLink}" target="_blank" class="flex-1 text-center bg-blue-600 text-white py-2 px-4 hover:bg-blue-700 text-sm">Watch Video</a>`
+                    : `<button disabled class="flex-1 bg-gray-300 text-white py-2 px-4 cursor-not-allowed text-sm">No Video</button>`;
+                
+                let downloadBtn = sub.imageData
+                    ? `<button onclick="downloadImage('${sub.imageData}', '${sub.groupName}')" class="flex-1 bg-emerald-600 text-white py-2 px-4 hover:bg-emerald-700 text-sm">Download Img</button>`
+                    : ``;
+
+                card.innerHTML = `
+                    ${imageHtml}
+                    <div>
+                        <h3 class="font-bold text-lg border-b border-gray-300 pb-1 mb-2">${sub.groupName}</h3>
+                        <p class="text-sm text-gray-600"><strong>Product:</strong> ${sub.productName}</p>
+                        <p class="text-sm text-gray-600 mt-1 line-clamp-3 italic">"${sub.description || 'No description'}"</p>
+                        <p class="text-xs text-gray-400 mt-2">Submitted: ${sub.timestamp ? new Date(sub.timestamp.seconds * 1000).toLocaleDateString() : 'Just now'}</p>
+                    </div>
+                    <div class="flex gap-2 mt-auto pt-2">
+                        ${videoBtn}
+                        ${downloadBtn}
+                    </div>
+                `;
+                container.appendChild(card);
+            });
+        }
+
+        window.downloadImage = (base64, name) => {
+            const link = document.createElement('a');
+            link.href = base64;
+            link.download = `BeautyScience_${name.replace(/\s+/g, '_')}.jpg`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+        };
+
+    </script>
+    <style>
+        body {
+            font-family: 'Times New Roman', Times, serif;
+        }
+        /* Custom Scrollbar for a cleaner look */
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #f1f1f1; 
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #888; 
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #555; 
+        }
+    </style>
+</head>
+<body class="bg-stone-50 text-gray-900 min-h-screen flex flex-col">
+
+    <!-- Header -->
+    <header class="bg-white border-b border-gray-300 py-6 shadow-sm">
+        <div class="max-w-4xl mx-auto px-6 flex flex-col md:flex-row justify-between items-center gap-4">
+            <div>
+                <h1 class="text-3xl font-bold tracking-wide uppercase">Beauty Science</h1>
+                <p class="text-gray-600 italic">Product Development & Submission Portal</p>
+            </div>
+            <nav class="flex gap-6 text-lg">
+                <button id="nav-student" onclick="switchView('student')" class="hover:text-pink-700 font-bold underline transition-colors">Student Submission</button>
+                <button id="nav-teacher" onclick="switchView('teacher')" class="hover:text-pink-700 transition-colors">Teacher Dashboard</button>
+            </nav>
+        </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <main class="flex-grow max-w-4xl mx-auto w-full p-6">
+        
+        <!-- Student Submission View -->
+        <div id="student-view" class="animate-fade-in">
+            <div class="bg-white border border-gray-300 p-8 shadow-lg relative">
+                <div class="absolute top-0 left-0 w-full h-1 bg-pink-500"></div>
+                <h2 class="text-2xl font-bold mb-6 border-b border-gray-200 pb-2">Submit Your Product</h2>
+                
+                <form id="submission-form" onsubmit="submitWork(event)" class="space-y-6">
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div>
+                            <label class="block text-lg mb-1 font-bold">Group Name / Number</label>
+                            <input type="text" id="groupName" class="w-full border border-gray-400 p-2 focus:border-pink-500 focus:outline-none bg-stone-50" placeholder="e.g., Group 1 - The Alchemists" required>
+                        </div>
+                        <div>
+                            <label class="block text-lg mb-1 font-bold">Product Name</label>
+                            <input type="text" id="productName" class="w-full border border-gray-400 p-2 focus:border-pink-500 focus:outline-none bg-stone-50" placeholder="e.g., Lavender Face Mist" required>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label class="block text-lg mb-1 font-bold">Process Description</label>
+                        <textarea id="description" rows="3" class="w-full border border-gray-400 p-2 focus:border-pink-500 focus:outline-none bg-stone-50" placeholder="Briefly describe the steps taken..."></textarea>
+                    </div>
+
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <!-- Image Upload -->
+                        <div>
+                            <label class="block text-lg mb-1 font-bold">Product Photo</label>
+                            <p class="text-sm text-gray-500 mb-2">Upload a clear image of your final product.</p>
+                            <input type="file" accept="image/*" onchange="handleImageUpload(this)" class="w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:border-0 file:text-sm file:font-semibold file:bg-pink-50 file:text-pink-700 hover:file:bg-pink-100 cursor-pointer">
+                            <input type="hidden" id="image-base64">
+                            <img id="image-preview" class="mt-4 w-full h-48 object-cover border border-gray-300 hidden shadow-sm">
+                        </div>
+
+                        <!-- Video Link -->
+                        <div>
+                            <label class="block text-lg mb-1 font-bold">Video Link</label>
+                            <p class="text-sm text-gray-500 mb-2">Paste a link to your video (Google Drive, YouTube, etc.).</p>
+                            <input type="url" id="videoLink" class="w-full border border-gray-400 p-2 focus:border-pink-500 focus:outline-none bg-stone-50" placeholder="https://...">
+                        </div>
+                    </div>
+
+                    <div class="pt-4">
+                        <button type="submit" id="submit-btn" class="w-full bg-black text-white text-lg py-3 px-6 hover:bg-gray-800 transition-colors font-bold uppercase tracking-wider">
+                            Submit Project
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Teacher Auth View -->
+        <div id="teacher-auth-view" class="hidden max-w-md mx-auto mt-10">
+            <div class="bg-white border border-gray-300 p-8 shadow-lg text-center">
+                <h2 class="text-2xl font-bold mb-4">Teacher Access</h2>
+                <p class="mb-6 text-gray-600">Please enter the access code to view submissions.</p>
+                <input type="password" id="admin-pass" class="w-full border border-gray-400 p-2 mb-4 text-center" placeholder="Enter Password">
+                <button onclick="checkPassword()" class="bg-pink-700 text-white py-2 px-6 hover:bg-pink-800 w-full">Enter Dashboard</button>
+                <p class="text-xs text-gray-400 mt-4">(Hint: the password is "science")</p>
+            </div>
+        </div>
+
+        <!-- Teacher Dashboard View -->
+        <div id="teacher-dashboard-view" class="hidden">
+            <div class="flex justify-between items-end mb-6 border-b border-gray-300 pb-2">
+                <h2 class="text-2xl font-bold">Class Submissions</h2>
+                <span class="text-sm text-gray-500">Real-time updates</span>
+            </div>
+            
+            <div id="dashboard-grid" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Cards will be injected here -->
+                <div class="col-span-full text-center py-12">Loading submissions...</div>
+            </div>
+        </div>
+
+    </main>
+
+    <footer class="border-t border-gray-300 mt-auto py-6 text-center text-gray-500 text-sm">
+        &copy; 2025 Beauty Science Dept. | Times New Roman Standard
+    </footer>
+
+</body>
+</html>
